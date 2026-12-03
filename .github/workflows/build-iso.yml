@@ -1,0 +1,54 @@
+name: Build wamai os lite ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      proton_url:
+        description: "URL del .rpm di Proton Pass (opzionale)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Libera spazio sul runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          sudo docker image prune --all --force
+          sudo apt-get clean
+          df -h /
+
+      - name: Costruisci la ISO lite in un container Fedora
+        env:
+          PROTON_PASS_RPM_URL: ${{ inputs.proton_url }}
+        run: |
+          chmod +x build-wamai.sh
+          sudo mkdir -p /var/tmp/live-cache
+          sudo docker run --rm --privileged \
+            -v /dev:/dev \
+            -v /var/tmp/live-cache:/var/cache/live \
+            -v "$PWD":/work -w /work \
+            -e PROTON_PASS_RPM_URL -e SKIP_SPACE_CHECK=1 \
+            fedora:latest \
+            bash -c "dnf install -y util-linux findutils which && ./build-wamai.sh lite"
+
+      - name: Dividi l'ISO (limite 2 GB per file) e pubblica la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          ISO=$(ls wamai-os-lite-F*.iso)
+          sha256sum "$ISO" > "$ISO.sha256"
+          split -b 1900M -d "$ISO" "$ISO.part"
+          rm -f "$ISO"
+          TAG="lite-$(date +%Y%m%d-%H%M)"
+          gh release create "$TAG" "$ISO".part* "$ISO.sha256" ./*.log \
+            --title "wamai os lite $TAG" \
+            --notes "Per riunire l'ISO: cat ${ISO}.part* > ${ISO}  (poi verifica con sha256sum -c ${ISO}.sha256)"
