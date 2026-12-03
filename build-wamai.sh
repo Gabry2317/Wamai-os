@@ -71,24 +71,44 @@ KS_URLS=("https://pagure.io/fedora-kickstarts.git"
          "https://forge.fedoraproject.org/releng/spin-kickstarts.git"
          "https://forge.fedoraproject.org/releng/fedora-kickstarts.git")
 
-try_git() {   # $1 = url ; esce 0 se $KS_DIR contiene fedora-live-cosmic.ks
-  local u="$1" b="" cand
+try_git() {   # $1 = url ; esce 0 se in $KS_DIR c'e' fedora-live-cosmic.ks
+  local u="$1" b="" cand cf
   rm -rf "$KS_DIR"
   git clone -q "$u" "$KS_DIR" 2>/dev/null || { warn "Clone fallito: $u"; return 1; }
-  ( cd "$KS_DIR" && git fetch --all -q 2>/dev/null || true )
-  cd "$KS_DIR"
-  warn "Branch in $u: $(git branch -r | tr -d ' ' | tr '\n' ' ')"
-  if [ -n "${KS_BRANCH:-}" ]; then b="$KS_BRANCH"
-  else
-    for cand in "f${REL}" $(git branch -r | sed -n 's#^ *origin/\(f[0-9][0-9]*\)$#\1#p' | sort -t f -k2 -n -r); do
-      if git cat-file -e "origin/${cand}:fedora-live-cosmic.ks" 2>/dev/null; then b="$cand"; break; fi
-    done
+  cd "$KS_DIR"; git fetch --all -q 2>/dev/null || true
+  # branch: KS_BRANCH, poi f<release>, poi i fNN piu' recenti con i kickstart live
+  for cand in ${KS_BRANCH:-} "f${REL}" $(git branch -r | sed -n 's#^ *origin/\(f[0-9][0-9]*\)$#\1#p' | sort -t f -k2 -n -r); do
+    if git cat-file -e "origin/${cand}:fedora-live-base.ks" 2>/dev/null; then b="$cand"; break; fi
+  done
+  [ -n "$b" ] || { warn "Nessun branch con kickstart live in $u"; return 1; }
+  git checkout -q -B "$b" "origin/$b" || return 1
+  [ "$b" = "f${REL}" ] || warn "Uso i kickstart del branch ${b} con pacchetti Fedora ${REL}."
+  warn "File .ks nel branch ${b}: $(ls *.ks | tr '\n' ' ')"
+  if [ ! -f fedora-live-cosmic.ks ]; then
+    cf="$(ls *.ks | grep -i cosmic | grep -vi atomic | head -1 || true)"
+    if [ -n "$cf" ]; then
+      warn "Kickstart COSMIC trovato come ${cf}"
+      cp "$cf" fedora-live-cosmic.ks
+    else
+      warn "Nessun kickstart COSMIC nel repo: genero un fedora-live-cosmic.ks minimale su fedora-live-base.ks"
+      cat > fedora-live-cosmic.ks <<'KSEOF'
+%include fedora-live-base.ks
+%include fedora-live-minimization.ks
+%packages
+@cosmic-desktop-environment
+cosmic-greeter
+anaconda
+anaconda-install-env-deps
+anaconda-live
+@anaconda-tools
+firefox
+-@dial-up
+-@input-methods
+%end
+KSEOF
+    fi
   fi
-  if [ -n "$b" ] && git checkout -q -B "$b" "origin/$b" 2>/dev/null && [ -f fedora-live-cosmic.ks ]; then
-    [ "$b" = "f${REL}" ] || warn "Uso i kickstart del branch ${b} con pacchetti Fedora ${REL}."
-    say "Kickstart: ${u} (${b})"; return 0
-  fi
-  warn "Nessun fedora-live-cosmic.ks in $u"; return 1
+  say "Kickstart: ${u} (${b})"; return 0
 }
 
 try_rpm() {
