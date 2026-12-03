@@ -148,6 +148,17 @@ build_one() {
   fi
   ksflatten -c "$ks" -o "flat-${ks}" -v "F${REL}" 2>/dev/null \
     || ksflatten -c "$ks" -o "flat-${ks}"
+  # Dimensione del filesystem root dell'immagine (MB): quella di default dei
+  # kickstart Fedora (~4-8 GB) non basta con i pacchetti aggiuntivi.
+  local rootsz="${ROOT_SIZE_MB:-16000}"
+  if grep -Eq '^part / ' "flat-${ks}"; then
+    sed -i -E "s#^(part / .*)--size[= ][0-9]+#\1--size=${rootsz}#" "flat-${ks}"
+    grep -Eq "^part / .*--size=${rootsz}" "flat-${ks}" \
+      || sed -i -E "s#^(part / .*)\$#\1 --size=${rootsz}#" "flat-${ks}"
+  else
+    echo "part / --size=${rootsz} --fstype=ext4" >> "flat-${ks}"
+  fi
+  say "Filesystem root: ${rootsz} MB ($(grep -E '^part / ' "flat-${ks}"))"
   ksvalidator "flat-${ks}" || warn "ksvalidator ha segnalato avvisi (spesso innocui)."
 
   say "Costruisco ${name} (puo' richiedere da 40 minuti a diverse ore)"
