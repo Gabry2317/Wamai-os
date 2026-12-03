@@ -49,7 +49,7 @@ say "Fedora ${REL} - modalita' ${MODE} - spazio libero ${FREE_GB} GB"
 
 # --- 2. Strumenti di build ---------------------------------------------------
 say "Installo gli strumenti (livecd-tools, pykickstart, git)"
-dnf install -y livecd-tools pykickstart git squashfs-tools isomd5sum
+dnf install -y livecd-tools pykickstart git squashfs-tools isomd5sum dnf-plugins-core cpio rpm
 
 # livecd-creator richiede SELinux permissivo durante la build
 SELINUX_WAS="$(getenforce 2>/dev/null || echo Disabled)"
@@ -61,41 +61,57 @@ fi
 
 # --- 3. Kickstart ufficiali Fedora -------------------------------------------
 # NB: fedora-kickstarts e' stato RITIRATO (dic 2025): Fedora ora usa kiwi e non
-# esistono branch f44/f45. L'ultimo branch con fedora-live-cosmic.ks e' f43.
-# Lo script usa f${REL} se esiste, altrimenti il branch fNN piu' recente che
-# contiene lo spin COSMIC (override: KS_BRANCH=f43). La release di Fedora
-# usata per i pacchetti resta quella della macchina/container (${REL}).
+# esistono branch f44/f45. Provo, in ordine:
+#   1) i repo git (pagure, forge) con il branch f<release> o il fNN piu' recente
+#      che contenga fedora-live-cosmic.ks (override: KS_BRANCH=f43)
+#   2) il pacchetto RPM spin-kickstarts dai repo Fedora (KS_RPM_REL, default 43)
+# I pacchetti dell'ISO restano quelli della release della macchina (${REL}).
 KS_DIR="$WORK/fedora-kickstarts"
 KS_URLS=("https://pagure.io/fedora-kickstarts.git"
-         "https://forge.fedoraproject.org/releng/spin-kickstarts.git")
-if [ ! -d "$KS_DIR/.git" ]; then
-  say "Scarico i kickstart ufficiali di Fedora"
-  ok=0
-  for u in "${KS_URLS[@]}"; do
-    rm -rf "$KS_DIR"
-    if git clone -q "$u" "$KS_DIR"; then ok=1; break; fi
-    warn "Clone fallito da $u, provo il prossimo mirror."
-  done
-  [ "$ok" -eq 1 ] || die "Impossibile scaricare i kickstart."
+         "https://forge.fedoraproject.org/releng/spin-kickstarts.git"
+         "https://forge.fedoraproject.org/releng/fedora-kickstarts.git")
+
+try_git() {   # $1 = url ; esce 0 se $KS_DIR contiene fedora-live-cosmic.ks
+  local u="$1" b="" cand
+  rm -rf "$KS_DIR"
+  git clone -q "$u" "$KS_DIR" 2>/dev/null || { warn "Clone fallito: $u"; return 1; }
+  ( cd "$KS_DIR" && git fetch --all -q 2>/dev/null || true )
+  cd "$KS_DIR"
+  warn "Branch in $u: $(git branch -r | tr -d ' ' | tr '\n' ' ')"
+  if [ -n "${KS_BRANCH:-}" ]; then b="$KS_BRANCH"
+  else
+    for cand in "f${REL}" $(git branch -r | sed -n 's#^ *origin/\(f[0-9][0-9]*\)$#\1#p' | sort -t f -k2 -n -r); do
+      if git cat-file -e "origin/${cand}:fedora-live-cosmic.ks" 2>/dev/null; then b="$cand"; break; fi
+    done
+  fi
+  if [ -n "$b" ] && git checkout -q -B "$b" "origin/$b" 2>/dev/null && [ -f fedora-live-cosmic.ks ]; then
+    [ "$b" = "f${REL}" ] || warn "Uso i kickstart del branch ${b} con pacchetti Fedora ${REL}."
+    say "Kickstart: ${u} (${b})"; return 0
+  fi
+  warn "Nessun fedora-live-cosmic.ks in $u"; return 1
+}
+
+try_rpm() {
+  local r="${KS_RPM_REL:-43}" tmp; tmp="$(mktemp -d)"
+  warn "Provo il pacchetto spin-kickstarts dai repo Fedora ${r}"
+  ( cd "$tmp" && dnf download --releasever="$r" --repo=fedora --repo=updates spin-kickstarts \
+      && rpm2cpio spin-kickstarts-*.rpm | cpio -idm ) >&2 || return 1
+  local f; f="$(find "$tmp" -name fedora-live-cosmic.ks | head -1)"
+  [ -n "$f" ] || return 1
+  rm -rf "$KS_DIR"; mkdir -p "$KS_DIR"; cp "$(dirname "$f")"/*.ks "$KS_DIR"/
+  say "Kickstart: pacchetto spin-kickstarts (Fedora ${r})"; return 0
+}
+
+say "Scarico i kickstart ufficiali di Fedora"
+if [ -f "$KS_DIR/fedora-live-cosmic.ks" ]; then :
+else
+  got=0
+  for u in "${KS_URLS[@]}"; do try_git "$u" && { got=1; break; }; done
+  [ "$got" -eq 1 ] || { try_rpm && got=1; } || true
+  [ "$got" -eq 1 ] || die "Impossibile ottenere fedora-live-cosmic.ks (vedi i messaggi sopra). Copia nel repo i kickstart f43 e usa KS_DIR."
 fi
 cd "$KS_DIR"
-git fetch --all -q || true
-
-KS_BRANCH="${KS_BRANCH:-}"
-if [ -z "$KS_BRANCH" ]; then
-  if git cat-file -e "origin/f${REL}:fedora-live-cosmic.ks" 2>/dev/null; then
-    KS_BRANCH="f${REL}"
-  else
-    KS_BRANCH="$(for b in $(git branch -r | sed -n 's#^ *origin/\(f[0-9][0-9]*\)$#\1#p' | sort -t f -k2 -n -r); do
-        git cat-file -e "origin/$b:fedora-live-cosmic.ks" 2>/dev/null && { echo "$b"; break; }
-      done)"
-    [ -n "$KS_BRANCH" ] || die "Nessun branch di fedora-kickstarts contiene fedora-live-cosmic.ks. Branch: $(git branch -r | tr -d ' ' | tr '\n' ' ')"
-    warn "Branch f${REL} assente (kickstart ritirati): uso ${KS_BRANCH} con pacchetti Fedora ${REL}."
-  fi
-fi
-git checkout -q -B "$KS_BRANCH" "origin/$KS_BRANCH"
-say "Kickstart: branch ${KS_BRANCH}"
-[ -f fedora-live-cosmic.ks ] || die "fedora-live-cosmic.ks non esiste nel branch ${KS_BRANCH}."
+[ -f fedora-live-cosmic.ks ] || die "fedora-live-cosmic.ks non esiste in ${KS_DIR}."
 
 # --- 4. Sfondo e logo --------------------------------------------------------
 say "Copio sfondo e logo in ${ASSETS_DST}"
