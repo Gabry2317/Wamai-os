@@ -3,6 +3,10 @@ name: Build wamai os lite ISO
 on:
   workflow_dispatch:
     inputs:
+      fedora_release:
+        description: "Release di Fedora per il container (i kickstart esistono solo fino a f43)"
+        required: false
+        default: "44"
       proton_url:
         description: "URL del .rpm di Proton Pass (opzionale)"
         required: false
@@ -36,7 +40,7 @@ jobs:
             -v /var/tmp/live-cache:/var/cache/live \
             -v "$PWD":/work -w /work \
             -e PROTON_PASS_RPM_URL -e SKIP_SPACE_CHECK=1 \
-            fedora:latest \
+            fedora:${{ inputs.fedora_release || '44' }} \
             bash -c "dnf install -y util-linux findutils which && ./build-wamai.sh lite"
 
       - name: Dividi l'ISO (limite 2 GB per file) e pubblica la release
