@@ -47,6 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          sudo chown -R "$(id -u):$(id -g)" out
           cd out
           ISO=$(ls wamai-os-lite-F*.iso)
           sha256sum "$ISO" > "$ISO.sha256"
